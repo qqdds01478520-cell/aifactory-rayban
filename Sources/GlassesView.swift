@@ -74,7 +74,7 @@ final class DATLab: ObservableObject {
     private let selector = AutoDeviceSelector(wearables: Wearables.shared)
 
     init() {
-        regText = "\(Wearables.shared.registrationState)"
+        regText = Self.regName(Wearables.shared.registrationState)
         // 只監看裝置在不在（抄 Meta startDeviceMonitoring），不自動建 session。
         deviceMonitorTask = Task { [weak self] in
             guard let self else { return }
@@ -86,9 +86,20 @@ final class DATLab: ObservableObject {
         // 註冊狀態流
         Task { [weak self] in
             for await st in Wearables.shared.registrationStateStream() {
-                self?.regText = "\(st)"
+                self?.regText = Self.regName(st)
                 RemoteLog.send("DATLab reg → \(st)")
             }
+        }
+    }
+
+    /// 註冊狀態給人看的字（SDK 的 description 印出來是 RegistrationState(rawValue: 3)）
+    nonisolated static func regName(_ st: RegistrationState) -> String {
+        switch st {
+        case .unavailable: return "無法註冊"
+        case .available: return "未註冊"
+        case .registering: return "註冊中…"
+        case .registered: return "已註冊 ✅"
+        @unknown default: return "\(st.rawValue)"
         }
     }
 

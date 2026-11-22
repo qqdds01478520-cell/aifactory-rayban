@@ -385,10 +385,14 @@ final class GlassesManager: ObservableObject, CommandExecutor {
         guard displayState == .started else {
             throw GlassesError.streamNotReady("display \(String(describing: displayState))")
         }
+        // 11/23 模擬眼鏡實測：鏡片 Text 不吃「\n」，多行會擠成一團（掃菜單五道菜連成一段）→ 一行一個 Text
+        let lines = body.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
         try await display.send(
             FlexBox(direction: .column, spacing: 10) {
                 Text(title, style: .heading)
-                Text(body, style: .body, color: .secondary)
+                for line in lines {
+                    Text(line, style: .body, color: .secondary)
+                }
             }
             .padding(24)
             .background(.card)

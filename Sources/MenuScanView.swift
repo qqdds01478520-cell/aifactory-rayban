@@ -31,7 +31,17 @@ struct MenuScanView: View {
                case .idle = stage { translate() }
             // 模擬眼鏡測試：-autoTap 自動按一下「掃描菜單」（走跟真人按鈕同一條路）
             if ProcessInfo.processInfo.arguments.contains("-autoTap"),
-               case .idle = stage { startScan() }
+               case .idle = stage {
+                // 等模擬眼鏡藍牙鏈路連上（開 app 後約 1～3 秒）再按，模擬真人看到畫面才按
+                Task {
+                    #if canImport(MWDATCore)
+                    for _ in 0..<40 where !GlassesManager.shared.glassesAvailable {
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                    #endif
+                    startScan()
+                }
+            }
         }
         .sheet(isPresented: $showCamera) {
             CameraPicker { img in
