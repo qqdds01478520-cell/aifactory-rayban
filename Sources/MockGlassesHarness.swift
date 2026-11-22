@@ -57,6 +57,10 @@ final class MockGlassesHarness {
     /// powerOn/unfold/don → **先設相機畫面再讓任何人開串流**（官方註解：沒設畫面就開串流＝當機）
     func start() {
         guard Self.requested, glasses == nil else { return }
+        guard GlassesManager.configured else {
+            GlassesMock.log("harness: 跳過——Wearables.configure 失敗 \(GlassesManager.configureError)")
+            return
+        }
         MockDeviceKit.shared.enable(
             config: MockDeviceKitConfig(initiallyRegistered: true, initialPermissionsGranted: true))
         do {

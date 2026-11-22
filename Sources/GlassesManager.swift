@@ -73,15 +73,21 @@ final class GlassesManager: ObservableObject, CommandExecutor {
     /// 呼叫 connect()，`connected` 永遠 false＝看著問/掃菜單永遠走手機相機、答案永遠不上鏡。
     /// 改成「有眼鏡鏈路在線就算可用」，capturePhoto/showText 自己會 ensureConnected。
     var glassesAvailable: Bool {
+        guard Self.configured else { return false }
         if connected { return true }
         return Wearables.shared.devices
             .compactMap { Wearables.shared.deviceForIdentifier($0) }
             .contains { $0.linkState == .connected }
     }
 
+    /// SDK 有沒有初始化成功（11/23 CWO：失敗時碰 Wearables.shared 會直接閃退——雲端模擬器實測眼鏡分頁開了就崩）
+    nonisolated(unsafe) static var configured = false
+    nonisolated(unsafe) static var configureError = ""
+
     static func configure() {
-        do { try Wearables.configure(); RemoteLog.send("Wearables.configure OK") }
+        do { try Wearables.configure(); configured = true; RemoteLog.send("Wearables.configure OK") }
         catch {
+            configureError = "\(error)"
             NSLog("Wearables.configure 失敗: \(error)")
             RemoteLog.send("Wearables.configure FAIL: \(error)")
         }

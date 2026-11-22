@@ -15,7 +15,23 @@ struct GlassesView: View {
 
     var body: some View {
         #if canImport(MWDATCore)
-        DATLabView()
+        if GlassesManager.configured {
+            DATLabView()
+        } else {
+            // 11/23：SDK 初始化失敗時舊版直接閃退；改成把原因講出來
+            VStack(spacing: 14) {
+                Spacer(minLength: 80)
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 48)).foregroundStyle(.orange)
+                Text("眼鏡 SDK 初始化失敗").font(Theme.title(17)).foregroundStyle(Theme.ink(scheme))
+                Text(GlassesManager.configureError)
+                    .font(Theme.body(12)).monospaced().foregroundStyle(Theme.inkDim(scheme))
+                    .multilineTextAlignment(.center).padding(.horizontal, 30)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+            .background(Theme.ground(scheme))
+            .onAppear { GlassesMock.log("DONE glasses（SDK 初始化失敗：\(GlassesManager.configureError)）") }
+        }
         #else
         VStack(spacing: 14) {
             Spacer(minLength: 80)
