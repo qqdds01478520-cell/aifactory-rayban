@@ -6,6 +6,10 @@ struct RaybanCOOApp: App {
         #if canImport(MWDATCore)
         GlassesManager.configure()   // 第二批：眼鏡 SDK 初始化
         #endif
+        #if DEBUG && canImport(MWDATMockDevice)
+        // 2026-11-23：-mockGlasses 啟動參數＝接上模擬眼鏡（必在 Wearables.configure 之後）
+        MainActor.assumeIsolated { MockGlassesHarness.shared.start() }
+        #endif
     }
     var body: some Scene {
         WindowGroup {

@@ -7,8 +7,8 @@ options:
     iOS: "17.0"
 packages:
   MWDAT:
-    url: https://github.com/facebook/meta-wearables-dat-ios
-    from: 0.9.0
+    url: https://github.com/meta/meta-wearables-dat-ios   # 2026-11-23 CWO：升 1.1.0（含模擬眼鏡 MockDeviceKit＋鏡片預覽）
+    exactVersion: 1.1.0
 targets:
   RaybanCOO:
     type: application
@@ -50,6 +50,8 @@ targets:
         product: MWDATCamera
       - package: MWDAT
         product: MWDATDisplay
+      - package: MWDAT
+        product: MWDATMockDevice   # 模擬眼鏡：只在 -mockGlasses 啟動參數下啟用（DEBUG），雲端模擬器測全功能用
     settings:
       base:
         MARKETING_VERSION: "0.1.0"

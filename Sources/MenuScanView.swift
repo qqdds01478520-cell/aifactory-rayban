@@ -29,6 +29,9 @@ struct MenuScanView: View {
             // CI 截圖：-menuDemo 自動跑完翻譯流程，截到成品中文菜單
             if ProcessInfo.processInfo.arguments.contains("-menuDemo"),
                case .idle = stage { translate() }
+            // 模擬眼鏡測試：-autoTap 自動按一下「掃描菜單」（走跟真人按鈕同一條路）
+            if ProcessInfo.processInfo.arguments.contains("-autoTap"),
+               case .idle = stage { startScan() }
         }
         .sheet(isPresented: $showCamera) {
             CameraPicker { img in
@@ -42,25 +45,7 @@ struct MenuScanView: View {
     private var scanButton: some View {
         VStack(spacing: 18) {
             Spacer(minLength: 60)
-            Button {
-                #if targetEnvironment(simulator)
-                translate()   // 模擬器無相機：直接走示範流程
-                #else
-                #if canImport(MWDATCore)
-                if GlassesManager.shared.connected {
-                    // 眼鏡已連線＝用「眼鏡鏡頭」拍菜單，看哪掃哪
-                    Task {
-                        if let data = try? await GlassesManager.shared.capturePhoto(),
-                           let img = UIImage(data: data) { shot = img; translate() }
-                        else if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
-                    }
-                    return
-                }
-                #endif
-                if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
-                else { translate() }
-                #endif
-            } label: {
+            Button { startScan() } label: {
                 VStack(spacing: 12) {
                     Image(systemName: "doc.text.viewfinder")
                         .font(.system(size: 44, weight: .semibold)).foregroundStyle(.white)
@@ -135,9 +120,34 @@ struct MenuScanView: View {
         }
     }
 
+    /// 「掃描菜單」按鈕：眼鏡在線＝用眼鏡鏡頭拍；否則手機相機；都沒有（模擬器）＝示範
+    private func startScan() {
+        #if canImport(MWDATCore)
+        if GlassesManager.shared.glassesAvailable {
+            GlassesMock.log("menu: 眼鏡在線→用眼鏡拍菜單")
+            Task {
+                do {
+                    let data = try await GlassesManager.shared.capturePhoto()
+                    GlassesMock.log("menu: 眼鏡拍照 OK \(data.count)B")
+                    if let img = UIImage(data: data) { shot = img; translate(); return }
+                    GlassesMock.log("menu: 照片解不開")
+                } catch {
+                    GlassesMock.log("menu: 眼鏡拍照 FAIL \(error)")
+                }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true } else { translate() }
+            }
+            return
+        }
+        #endif
+        GlassesMock.log("menu: 眼鏡不在線→手機相機/示範")
+        if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
+        else { translate() }
+    }
+
     private func translate() {
         stage = .translating
         Task {
+            var dishes = MenuDish.demo
             if AppConfig.hasRelayKey, let jpeg = shot?.jpegData(compressionQuality: 0.7) {
                 let relay = RelayClient(authKey: AppConfig.authKey)
                 // 照片綁問題同一單（kind=photo）；克拉扣回 JSON 陣列，解析失敗退示範
@@ -146,19 +156,25 @@ struct MenuScanView: View {
                    let ans = await relay.pollAnswer(id: qid) {
                     raw = ans
                 }
-                let dishes = MenuDish.parse(raw) ?? MenuDish.demo
-                stage = .done(dishes)
-                #if canImport(MWDATCore)
-                // 畫面在鏡片不在手機：翻好的菜單直接浮上鏡片
-                if GlassesManager.shared.connected {
-                    let lines = dishes.prefix(5).map { "\($0.zh)　\($0.price)" }.joined(separator: "\n")
-                    try? await GlassesManager.shared.showText(title: "中文菜單", body: lines)
-                }
-                #endif
+                dishes = MenuDish.parse(raw) ?? MenuDish.demo
             } else {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                stage = .done(MenuDish.demo)
             }
+            stage = .done(dishes)
+            #if canImport(MWDATCore)
+            // 畫面在鏡片不在手機：翻好的菜單直接浮上鏡片（11/23 修：舊碼被 connected 擋，從沒上過鏡）
+            if GlassesManager.shared.glassesAvailable {
+                let lines = dishes.prefix(5).map { "\($0.zh)　\($0.price)" }.joined(separator: "\n")
+                do {
+                    try await GlassesManager.shared.showText(title: "中文菜單", body: lines)
+                    GlassesMock.log("menu: 上鏡 OK")
+                    await GlassesMock.shot("menu_lens")
+                } catch {
+                    GlassesMock.log("menu: 上鏡 FAIL \(error)")
+                    await GlassesMock.shot("menu_lens_fail")
+                }
+            }
+            #endif
         }
     }
 }

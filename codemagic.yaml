@@ -280,3 +280,93 @@ workflows:
       - $CM_EXPORT_DIR/xcodebuild_test.log
       - $CM_EXPORT_DIR/attachments/**
       - $CM_EXPORT_DIR/sim_test.xcresult
+
+  # 2026-11-23 CWO（董事長令「先在 app 內測功能是不是寫對的」）：MWDAT 1.1.0 模擬眼鏡全功能測試。
+  # A 段＝每個分頁／旅遊功能正常顯示截圖；B 段＝-mockGlasses 接上模擬 Ray-Ban Display，
+  # 跑眼鏡分頁①→⑤、看著問、掃菜單，app 寫 Documents/mocktest.log，看到「SHOT 名稱」當場截圖。
+  ios-mock-glasses-test:
+    name: iOS 模擬眼鏡全功能測試
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        BUNDLE_ID: "com.aifactory.rayban.RaybanCOO"
+    scripts:
+      - name: 安裝 XcodeGen＋生成專案
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: 編譯（模擬器 Debug，未簽署）
+        script: |
+          set -o pipefail
+          OUT="${CM_EXPORT_DIR:-${CM_BUILD_DIR:-$PWD}/export}"; mkdir -p "$OUT"
+          xcodebuild \
+            -project RaybanCOO.xcodeproj \
+            -scheme RaybanCOO \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$OUT/xcodebuild.log" | grep -E "error:|warning: .*MockGlasses|\*\* BUILD" ; RC=${PIPESTATUS[0]}
+          echo "xcodebuild exit=$RC"; exit $RC
+      - name: A 段＋B 段 測試截圖
+        script: |
+          OUT="${CM_EXPORT_DIR:-${CM_BUILD_DIR:-$PWD}/export}"; mkdir -p "$OUT"
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[5-9][^(]*\(([0-9A-F-]{36})\)' | grep -oE '[0-9A-F-]{36}')
+          [ -z "$DEVICE" ] && DEVICE=$(xcrun simctl list devices available | grep -m1 -oE '\(([0-9A-F-]{36})\)' | tr -d '()')
+          echo "模擬器 UDID=$DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b || sleep 10
+          APP=$(find build -name "RaybanCOO.app" -type d | head -1)
+          xcrun simctl install "$DEVICE" "$APP"
+          snap() { xcrun simctl io "$DEVICE" screenshot --type=png "$OUT/$1.png" >/dev/null 2>&1 && echo "已截：$1.png"; }
+          relaunch() { xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true; xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@"; }
+
+          echo "===== A 段：每頁正常顯示 ====="
+          for TAB in youtube maps telegram travel glasses mirror; do
+            relaunch -startTab "$TAB"; sleep 9; snap "A_tab_${TAB}"
+          done
+          for FEAT in guide menu plan transit talk money diary look; do
+            relaunch -startTab travel -travelFeature "$FEAT"; sleep 9; snap "A_travel_${FEAT}"
+          done
+
+          echo "===== B 段：模擬眼鏡 ====="
+          # run_mock <名稱> <逾時秒> <結束標記regex> <啟動參數...>
+          run_mock() {
+            NAME=$1; TMO=$2; ENDRE=$3; shift 3
+            xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true
+            DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data 2>/dev/null)
+            LOG="$DATA/Documents/mocktest.log"; rm -f "$LOG"
+            xcrun simctl launch "$DEVICE" "$BUNDLE_ID" "$@"
+            SEEN=0; T=0
+            while [ $T -lt $TMO ]; do
+              sleep 1; T=$((T+1))
+              [ -f "$LOG" ] || continue
+              N=$(wc -l < "$LOG" | tr -d ' ')
+              if [ "$N" -gt "$SEEN" ]; then
+                sed -n "$((SEEN+1)),${N}p" "$LOG" | while read -r LINE; do
+                  echo "[$NAME +${T}s] $LINE"
+                  case "$LINE" in *" SHOT "*) snap "B_${NAME}_$(echo "$LINE" | sed 's/.* SHOT //')";; esac
+                done
+                SEEN=$N
+                grep -qE "$ENDRE" "$LOG" && break
+              fi
+              # 每 20 秒補一張過程圖，卡住時看得到卡在哪
+              [ $((T % 20)) -eq 0 ] && snap "B_${NAME}_t${T}"
+            done
+            sleep 2; snap "B_${NAME}_end"
+            [ -f "$LOG" ] && cp "$LOG" "$OUT/B_${NAME}_mocktest.log"
+            echo "[$NAME] 結束於 ${T}s"
+          }
+          run_mock glasses 240 "DONE glasses" -startTab glasses -mockGlasses -glassesAutoTest
+          run_mock look 180 "SHOT look_lens" -startTab travel -travelFeature look -mockGlasses -autoTap
+          run_mock menu 180 "SHOT menu_lens" -startTab travel -travelFeature menu -mockGlasses -autoTap
+          xcrun simctl spawn "$DEVICE" log show --last 20m --style compact \
+            --predicate 'eventMessage CONTAINS "MOCKTEST" OR eventMessage CONTAINS "RLOG"' > "$OUT/syslog_mock.txt" 2>&1 || true
+          echo "syslog 行數：$(wc -l < "$OUT/syslog_mock.txt")"
+          ls -la "$OUT"
+    artifacts:
+      - $CM_EXPORT_DIR/*.png
+      - $CM_EXPORT_DIR/*.log
+      - $CM_EXPORT_DIR/*.txt

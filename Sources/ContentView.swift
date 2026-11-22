@@ -23,6 +23,13 @@ struct ContentView: View {
                 content
                 tabBar
             }
+            #if DEBUG && canImport(MWDATMockDevice)
+            if GlassesMock.active {   // 模擬眼鏡模式：右下角常駐鏡片畫面
+                MockLensOverlay()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 12).padding(.bottom, 84)
+            }
+            #endif
         }
         .onReceive(clock) { now = $0 }
         .preferredColorScheme(.dark)

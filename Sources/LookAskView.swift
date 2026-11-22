@@ -30,6 +30,9 @@ struct LookAskView: View {
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("-lookDemo"),
                case .idle = stage { ask() }
+            // 模擬眼鏡測試：-autoTap 自動按一下「這是什麼？」（走跟真人按鈕同一條路）
+            if ProcessInfo.processInfo.arguments.contains("-autoTap"),
+               case .idle = stage { startLook() }
         }
         .sheet(isPresented: $showCamera) {
             CameraPicker { img in
@@ -42,25 +45,7 @@ struct LookAskView: View {
     private var askButton: some View {
         VStack(spacing: 18) {
             Spacer(minLength: 60)
-            Button {
-                #if targetEnvironment(simulator)
-                ask()
-                #else
-                #if canImport(MWDATCore)
-                if GlassesManager.shared.connected {
-                    // 眼鏡已連線＝用「眼鏡鏡頭」拍你正看著的東西
-                    Task {
-                        if let data = try? await GlassesManager.shared.capturePhoto(),
-                           let img = UIImage(data: data) { shot = img; ask() }
-                        else if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
-                    }
-                    return
-                }
-                #endif
-                if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
-                else { ask() }
-                #endif
-            } label: {
+            Button { startLook() } label: {
                 VStack(spacing: 12) {
                     Image(systemName: "eye.fill")
                         .font(.system(size: 44, weight: .semibold)).foregroundStyle(.white)
@@ -119,28 +104,59 @@ struct LookAskView: View {
         }
     }
 
+    /// 「這是什麼？」按鈕：眼鏡在線＝用眼鏡鏡頭拍；否則手機相機；都沒有（模擬器）＝示範
+    private func startLook() {
+        #if canImport(MWDATCore)
+        if GlassesManager.shared.glassesAvailable {
+            GlassesMock.log("look: 眼鏡在線→用眼鏡拍照")
+            Task {
+                do {
+                    let data = try await GlassesManager.shared.capturePhoto()
+                    GlassesMock.log("look: 眼鏡拍照 OK \(data.count)B")
+                    if let img = UIImage(data: data) { shot = img; ask(); return }
+                    GlassesMock.log("look: 照片解不開")
+                } catch {
+                    GlassesMock.log("look: 眼鏡拍照 FAIL \(error)")
+                }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true } else { ask() }
+            }
+            return
+        }
+        #endif
+        GlassesMock.log("look: 眼鏡不在線→手機相機/示範")
+        if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
+        else { ask() }
+    }
+
     private func ask() {
         stage = .thinking
         Task {
+            var answer = demoAnswer
             if AppConfig.hasRelayKey, let jpeg = shot?.jpegData(compressionQuality: 0.7) {
                 let relay = RelayClient(authKey: AppConfig.authKey)
                 // 照片綁問題同一單（kind=photo），克拉扣看著圖答
-                var answer = demoAnswer
                 if let qid = try? await relay.askPhoto(jpeg, text: "看著問：照片裡是什麼？兩三句講重點，像導遊在耳邊講。"),
                    let ans = await relay.pollAnswer(id: qid) {
                     answer = ans
                 }
-                stage = .done(answer)
-                #if canImport(MWDATCore)
-                // 畫面在鏡片不在手機（董事長 2026-09-03 核心要求）：答案直接浮上鏡片
-                if GlassesManager.shared.connected {
-                    try? await GlassesManager.shared.showText(title: "你看到的是", body: answer)
-                }
-                #endif
             } else {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                stage = .done(demoAnswer)
             }
+            stage = .done(answer)
+            #if canImport(MWDATCore)
+            // 畫面在鏡片不在手機（董事長 2026-09-03 核心要求）：答案直接浮上鏡片
+            // （11/23 修：舊碼這段只在有金鑰分支、又被 connected 擋，實際上從沒上過鏡）
+            if GlassesManager.shared.glassesAvailable {
+                do {
+                    try await GlassesManager.shared.showText(title: "你看到的是", body: answer)
+                    GlassesMock.log("look: 上鏡 OK")
+                    await GlassesMock.shot("look_lens")
+                } catch {
+                    GlassesMock.log("look: 上鏡 FAIL \(error)")
+                    await GlassesMock.shot("look_lens_fail")
+                }
+            }
+            #endif
         }
     }
 }

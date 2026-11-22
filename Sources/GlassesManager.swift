@@ -69,6 +69,16 @@ final class GlassesManager: ObservableObject, CommandExecutor {
         }
     }
 
+    /// 眼鏡此刻能不能用（2026-11-23 CWO 修）：舊碼各功能只看 `connected`，但 9/22 改版後 UI 已沒人
+    /// 呼叫 connect()，`connected` 永遠 false＝看著問/掃菜單永遠走手機相機、答案永遠不上鏡。
+    /// 改成「有眼鏡鏈路在線就算可用」，capturePhoto/showText 自己會 ensureConnected。
+    var glassesAvailable: Bool {
+        if connected { return true }
+        return Wearables.shared.devices
+            .compactMap { Wearables.shared.deviceForIdentifier($0) }
+            .contains { $0.linkState == .connected }
+    }
+
     static func configure() {
         do { try Wearables.configure(); RemoteLog.send("Wearables.configure OK") }
         catch {
