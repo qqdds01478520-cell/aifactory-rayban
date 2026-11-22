@@ -297,7 +297,9 @@ workflows:
         script: |
           brew install xcodegen
           xcodegen generate
-      - name: 編譯（模擬器 Debug，未簽署）
+      # 第一輪教訓：CODE_SIGNING_ALLOWED=NO 編出的模擬器 app 沒 entitlements（無 keychain），
+      # Wearables.configure() 回 internalError、一碰眼鏡就閃退。改本機簽署（Sign to Run Locally）。
+      - name: 編譯（模擬器 Debug，本機簽署）
         script: |
           set -o pipefail
           OUT="${CM_EXPORT_DIR:-${CM_BUILD_DIR:-$PWD}/export}"; mkdir -p "$OUT"
@@ -307,7 +309,7 @@ workflows:
             -sdk iphonesimulator \
             -configuration Debug \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build 2>&1 | tee "$OUT/xcodebuild.log" | grep -E "error:|warning: .*MockGlasses|\*\* BUILD" ; RC=${PIPESTATUS[0]}
           echo "xcodebuild exit=$RC"; exit $RC
       - name: A 段＋B 段 測試截圖
@@ -365,6 +367,11 @@ workflows:
           xcrun simctl spawn "$DEVICE" log show --last 20m --style compact \
             --predicate 'eventMessage CONTAINS "MOCKTEST" OR eventMessage CONTAINS "RLOG"' > "$OUT/syslog_mock.txt" 2>&1 || true
           echo "syslog 行數：$(wc -l < "$OUT/syslog_mock.txt")"
+          xcrun simctl spawn "$DEVICE" log show --last 30m --style compact --info --debug \
+            --predicate 'process == "RaybanCOO"' > "$OUT/syslog_full.txt" 2>&1 || true
+          echo "full log 行數：$(wc -l < "$OUT/syslog_full.txt")"
+          for f in ~/Library/Logs/DiagnosticReports/RaybanCOO*; do [ -f "$f" ] && cp "$f" "$OUT/crash_$(basename "$f").txt"; done
+          codesign -d --entitlements - "$(find build -name RaybanCOO.app -type d | head -1)" > "$OUT/entitlements.txt" 2>&1 || true
           ls -la "$OUT"
     artifacts:
       - $CM_EXPORT_DIR/*.png
