@@ -253,3 +253,26 @@ final class AudioHub {
         RemoteLog.send("audioHub: 已關麥克風（回到不錄音）")
     }
 }
+
+/// 賈維斯答案朗讀（2026-11-23）：切 .playback 走眼鏡喇叭（A2DP），zh-TW；唸完放掉 session
+@MainActor
+final class JarvisVoice: NSObject, AVSpeechSynthesizerDelegate {
+    static let shared = JarvisVoice()
+    private let synth = AVSpeechSynthesizer()
+    override init() { super.init(); synth.delegate = self }
+
+    func speak(_ text: String) {
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? s.setActive(true)
+        synth.stopSpeaking(at: .immediate)
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "zh-TW")
+        u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.1
+        synth.speak(u)
+    }
+
+    nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}

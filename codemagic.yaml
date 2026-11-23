@@ -32,6 +32,7 @@ workflows:
             -configuration Debug \
             -derivedDataPath build \
             RELAY_AUTH_KEY="${RELAY_AUTH_KEY:-}" \
+            HUD_TOKEN="${HUD_TOKEN:-}" \
             CODE_SIGNING_ALLOWED=NO \
             build
       - name: 開模擬器＋逐頁截圖
@@ -120,6 +121,7 @@ workflows:
           xcodebuild -project RaybanCOO.xcodeproj -scheme RaybanCOO -sdk iphoneos -configuration Release archive \
             -archivePath build/RaybanCOO.xcarchive \
             RELAY_AUTH_KEY="${RELAY_AUTH_KEY:-}" \
+            HUD_TOKEN="${HUD_TOKEN:-}" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="iPhone Distribution" \
@@ -172,6 +174,7 @@ workflows:
           xcodebuild -project AIFactoryDashboard.xcodeproj -scheme AIFactoryDashboard -sdk iphoneos -configuration Release archive \
             -archivePath build/AIFactoryDashboard.xcarchive \
             RELAY_AUTH_KEY="${RELAY_AUTH_KEY:-}" \
+            HUD_TOKEN="${HUD_TOKEN:-}" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="iPhone Distribution" \
@@ -310,6 +313,7 @@ workflows:
             -configuration Debug \
             -derivedDataPath build \
             RELAY_AUTH_KEY="${RELAY_AUTH_KEY:-}" \
+            HUD_TOKEN="${HUD_TOKEN:-}" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build 2>&1 | tee "$OUT/xcodebuild.log" | grep -E "error:|warning: .*MockGlasses|\*\* BUILD" ; RC=${PIPESTATUS[0]}
           echo "xcodebuild exit=$RC"; exit $RC
@@ -403,6 +407,36 @@ workflows:
             sleep 2; snap "C_voice_end"
             [ -f "$LOG" ] && { cp "$LOG" "$OUT/C_voice_mocktest.log"; cat "$LOG"; }
             echo "$RES" > "$OUT/C_voice_result.txt"
+            echo "===== D 段：賈維斯模式（手機只當耳朵）→ /api/jarvis 腦 → speak 指令唸回（2026-11-23）====="
+            DID=$(curl -s -A "$UA" -H 'content-type: application/json' -d '{"action":"voiceask","args":{"mode":"jarvis"}}' "$HUD/api/relaycmd?k=$HUD_TOKEN" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("id",""))')
+            HEARD=""
+            for T in $(seq 1 60); do
+              sleep 1
+              DR=$(curl -s -A "$UA" "$HUD/api/relayresult?k=$HUD_TOKEN&id=$DID")
+              case "$DR" in *'"pending"'*|""|null) ;; *) echo "[jarvis +${T}s] 耳朵回：$DR"; HEARD=$(echo "$DR" | python3 -c 'import sys,json;r=json.load(sys.stdin).get("result","");print(r[2:] if r.startswith("🗣 ") else "")'); break;; esac
+            done
+            if [ -n "$HEARD" ]; then
+              SEQ0=$(curl -s -A "$UA" "$HUD/api/health?k=$HUD_TOKEN" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("seq",0))')
+              python3 -c 'import json,sys;print(json.dumps({"text":sys.argv[1],"src":"voice"},ensure_ascii=False))' "$HEARD" \
+                | curl -s -A "$UA" -H 'content-type: application/json; charset=utf-8' --data-binary @- "$HUD/api/jarvis?k=$HUD_TOKEN" > "$OUT/D_jarvis_resp.json" &
+              JP=$!
+              # 扮 CWO 腦：從 outbox 撈 jarvis_ask 回答（設了 Haiku 金鑰就不會有這題，直接由 Haiku 答）
+              for T in $(seq 1 20); do
+                JQ=$(curl -s -A "$UA" "$HUD/api/outbox?k=$HUD_TOKEN&since=$SEQ0" | python3 -c 'import sys,json;[print(i["id"]) for i in json.load(sys.stdin).get("items",[]) if i.get("type")=="jarvis_ask"]' | tail -1)
+                if [ -n "$JQ" ]; then
+                  curl -s -A "$UA" -H 'content-type: application/json; charset=utf-8' -d "{\"id\":\"$JQ\",\"answer\":\"CI 賈維斯測試回答\"}" "$HUD/api/jarvis_answer?k=$HUD_TOKEN" >/dev/null
+                  echo "[jarvis] 腦已回答 $JQ"; break
+                fi
+                sleep 1
+              done
+              wait $JP; echo "[jarvis] /api/jarvis 回：$(cat "$OUT/D_jarvis_resp.json")"
+              for i in $(seq 1 20); do sleep 1; grep -q "DONE speak" "$LOG" 2>/dev/null && break; done
+              grep "DONE speak" "$LOG" && echo "[jarvis] ✅ 手機收到 speak 並朗讀" || echo "[jarvis] ❌ 手機沒收到 speak"
+            else
+              echo "[jarvis] ❌ 賈維斯模式耳朵沒回"
+            fi
+            snap "D_jarvis_end"
+            [ -f "$LOG" ] && cp "$LOG" "$OUT/D_mocktest.log"
           else
             echo "（沒帶 RELAY_AUTH_KEY／HUD_TOKEN，跳過 C 段）"
           fi

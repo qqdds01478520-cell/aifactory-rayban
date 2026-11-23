@@ -33,6 +33,18 @@ struct RaybanCOOApp: App {
                                                    executor: GlassesManager.shared)
                     await bridge.start()
                 }
+                .task {
+                    // 手機心跳：每 20 秒報到一次 → 鏡片頂端顯示「手機✓」，沒開 app 一眼就知道
+                    guard !AppConfig.hudToken.isEmpty,
+                          let u = URL(string: AppConfig.hudBase + "/api/phonebeat?k=" + AppConfig.hudToken) else { return }
+                    var req = URLRequest(url: u)
+                    req.httpMethod = "POST"
+                    req.setValue("Mozilla/5.0 (iPhone) RaybanCOO", forHTTPHeaderField: "User-Agent")
+                    while !Task.isCancelled {
+                        _ = try? await URLSession.shared.data(for: req)
+                        try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    }
+                }
                 #endif
         }
     }

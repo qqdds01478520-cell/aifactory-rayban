@@ -588,6 +588,11 @@ final class GlassesManager: ObservableObject, CommandExecutor {
                 guard !heard.isEmpty else {
                     return CommandResult(id: cmd.id, ok: false, result: "", log: "沒收到聲音，再捏兩下重講")
                 }
+                // 賈維斯模式（2026-11-23）：只負責「耳朵」，聽到就回；腦在 claco-hud /api/jarvis（Haiku），答案再下 speak 指令回來唸
+                if cmd.args?["mode"] == "jarvis" {
+                    GlassesMock.log("DONE voice jarvis heard")
+                    return CommandResult(id: cmd.id, ok: true, result: "🗣 \(heard)", log: "jarvis")
+                }
                 let vr = RelayClient(authKey: AppConfig.authKey)
                 let vqid = try await vr.askText("[語音] " + heard)
                 GlassesMock.log("voice: 已問 COO qid=\(vqid)")
@@ -622,6 +627,13 @@ final class GlassesManager: ObservableObject, CommandExecutor {
                     return CommandResult(id: cmd.id, ok: true, result: ans, log: "qid:\(qid)")
                 }
                 return CommandResult(id: cmd.id, ok: false, result: "", log: "克拉扣還在想，捏一下重試")
+            case "speak":
+                // 賈維斯答案朗讀：走眼鏡喇叭（藍牙 A2DP），zh-TW
+                let text = cmd.args?["text"] ?? ""
+                guard !text.isEmpty else { return CommandResult(id: cmd.id, ok: false, result: "", log: "no text") }
+                JarvisVoice.shared.speak(text)
+                GlassesMock.log("DONE speak 「\(text)」")
+                return CommandResult(id: cmd.id, ok: true, result: "spoken", log: "")
             case "status":
                 return CommandResult(id: cmd.id, ok: true, result: statusText(), log: "")
             default:

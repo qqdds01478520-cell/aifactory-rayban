@@ -13,4 +13,12 @@ enum AppConfig {
     }()
 
     static var hasRelayKey: Bool { authKey != "SET_AT_RUNTIME" }
+
+    /// claco-hud（眼鏡網頁後端）：手機心跳讓鏡片顯示「手機✓」。token 同樣由 CI 注入 HudToken
+    static let hudBase = "https://claco-hud.goingtosheon.workers.dev"
+    static let hudToken: String = {
+        if let k = Bundle.main.object(forInfoDictionaryKey: "HudToken") as? String,
+           !k.isEmpty, k != "$(HUD_TOKEN)" { return k }
+        return ""
+    }()
 }
