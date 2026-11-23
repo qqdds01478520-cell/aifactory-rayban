@@ -20,7 +20,19 @@ struct RaybanCOOApp: App {
                 }
                 // 2026-09-22 重做：**刻意拿掉 AudioHub.startAlwaysOn 與指令橋**。
                 // omi 產品原碼證實：背景常駐 HFP 麥會害 DAT 相機 session 開不起來（Device unavailable）。
-                // 這版先驗「乾淨、無背景麥」能不能開得起 session；驗過再決定要不要把耳目那條加回。
+                // 2026-11-23 CWO：指令橋接回——沒有它，眼鏡網頁的「講話／看著問」從 9/22 起手機端根本沒人接。
+                // 常駐麥維持不開；voiceask 改按需收音（AudioHub.listenOnDemand，官方 HFP 順序、收完即放）。
+                .task {
+                    guard AppConfig.hasRelayKey else {
+                        GlassesMock.log("bridge: 沒有 relay 金鑰，指令橋不啟動")
+                        return
+                    }
+                    GlassesMock.log("bridge: 指令橋啟動")
+                    RemoteLog.send("bridge: 指令橋啟動（眼鏡網頁下單→本 app 執行）")
+                    let bridge = RemoteDebugBridge(authKey: AppConfig.authKey,
+                                                   executor: GlassesManager.shared)
+                    await bridge.start()
+                }
                 #endif
         }
     }

@@ -1,6 +1,18 @@
 import AVFoundation
 import Speech
 
+/// 只讓第一個回呼生效（權限框／辨識結果 vs 逾時計時器，誰先到誰算）
+final class OnceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func run(_ f: () -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        guard !done else { return }
+        done = true
+        f()
+    }
+}
+
 /// 麥克風收音中樞。董事長 2026-09-05 定調：手機常駐錄音＝不要；眼鏡常駐背景聽＝可以。
 /// 所以：**只用眼鏡藍牙 HFP 麥**——眼鏡連著就把麥一直開著、背景持續聽（跟連續轉錄助手一樣）；
 /// 眼鏡一斷開就立刻關麥，**絕不掉回用手機內建麥錄音**。聽寫走 zh-TW。
@@ -155,6 +167,81 @@ final class AudioHub {
         // 不關麥——眼鏡常駐背景聽（董事長要）。眼鏡斷開時 syncToGlasses 才會關。
         return out
     }
+
+    /// 按需收音（2026-11-23 CWO，董事長「我要的就是透過眼鏡講中文」）：給眼鏡網頁的「講話」用。
+    /// 9/22 拿掉常駐麥是因為 HFP 一開眼鏡 session 就被踢（官方 issue #342，Ray-Ban Display 130 版已修）。
+    /// 這裡照官方 microphones-and-speakers 文件的順序：先設 HFP → 等路由穩（~2 秒）→ 確認是眼鏡麥 → 才收音；
+    /// 收完立刻關麥放掉 HFP，不常駐、不跟相機 session 搶。眼鏡麥不在＝回空，絕不掉回手機麥。
+    func listenOnDemand(maxSeconds: Int = 8) async -> String {
+        #if DEBUG
+        if GlassesMock.requested { return await listenFromTestFile() }
+        #endif
+        if !authorized { await requestPermission() }
+        guard authorized else { RemoteLog.send("listenOnDemand: 沒有麥克風／語音辨識權限"); return "" }
+        let s = AVAudioSession.sharedInstance()
+        do {
+            try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
+            try s.setActive(true, options: [])
+        } catch {
+            RemoteLog.send("listenOnDemand 設 HFP session 失敗: \(error)")
+            return ""
+        }
+        var hfp: AVAudioSessionPortDescription?
+        for _ in 0..<12 {
+            hfp = s.availableInputs?.first(where: { $0.portType == .bluetoothHFP })
+            if hfp != nil { break }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        guard let hfp else {
+            RemoteLog.send("listenOnDemand: 3 秒內沒看到眼鏡藍牙麥（HFP）——眼鏡藍牙音訊沒連手機")
+            try? s.setActive(false, options: .notifyOthersOnDeactivation)
+            return ""
+        }
+        try? s.setPreferredInput(hfp)
+        try? await Task.sleep(nanoseconds: 2_000_000_000)   // 官方：HFP 路由要先穩，約 2 秒
+        let inNow = s.currentRoute.inputs.first
+        RemoteLog.send("listenOnDemand: 路由穩定後輸入=\(inNow?.portName ?? "無")(\(inNow?.portType.rawValue ?? "-"))")
+        beginCapture(preferred: hfp)
+        guard running else { return "" }
+        let out = await listenOnce(maxSeconds: maxSeconds)
+        stopEngine()   // 收完就放掉 HFP，眼鏡畫面／相機不被通話路由卡住
+        return out
+    }
+
+    #if DEBUG
+    /// 模擬眼鏡測試用：雲端模擬器沒有眼鏡藍牙麥，改把 bundle 裡的中文錄音 voiceq.wav 當成「對眼鏡講的話」，
+    /// 走同一顆 zh_TW 辨識器。模擬器辨識不可用（權限框沒人按／無網路）就退固定逐字稿，讓後段整條照測。
+    private func listenFromTestFile() async -> String {
+        let fixed = "今天台北天氣怎麼樣"
+        guard let url = Bundle.main.url(forResource: "voiceq", withExtension: "wav") else {
+            GlassesMock.log("voice: voiceq.wav 不在 bundle → 用固定逐字稿")
+            return fixed
+        }
+        let st: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { c in
+            let once = OnceBox()
+            SFSpeechRecognizer.requestAuthorization { s in once.run { c.resume(returning: s) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                once.run { c.resume(returning: SFSpeechRecognizer.authorizationStatus()) }
+            }
+        }
+        GlassesMock.log("voice: 語音辨識權限=\(st.rawValue)（3=已允許）")
+        guard st == .authorized, let recognizer, recognizer.isAvailable else {
+            GlassesMock.log("voice: 模擬器辨識不可用 → 用固定逐字稿「\(fixed)」")
+            return fixed
+        }
+        let req = SFSpeechURLRecognitionRequest(url: url)
+        let text: String = await withCheckedContinuation { c in
+            let once = OnceBox()
+            _ = recognizer.recognitionTask(with: req) { r, e in
+                if let r, r.isFinal { once.run { c.resume(returning: r.bestTranscription.formattedString) } }
+                else if let e { GlassesMock.log("voice: 辨識錯誤 \(e)"); once.run { c.resume(returning: "") } }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { once.run { c.resume(returning: "") } }
+        }
+        GlassesMock.log("voice: 音檔辨識結果=「\(text)」")
+        return text.isEmpty ? fixed : text
+    }
+    #endif
 
     /// 關掉麥克風引擎＋放掉 audio session，回到「完全不錄音」狀態。
     private func stopEngine() {

@@ -582,15 +582,20 @@ final class GlassesManager: ObservableObject, CommandExecutor {
                 return CommandResult(id: cmd.id, ok: true, result: "photo:\(id)", log: "\(data.count)B")
             case "voiceask":
                 // 全域雙捏手勢：聽一句 → 傳克拉扣 → 答案回蓋在當前眼鏡頁上
-                let heard = await listenOnce(maxSeconds: 8)
+                // 2026-11-23：改按需收音（官方 HFP 順序，收完即放），不靠已拿掉的常駐麥
+                let heard = await AudioHub.shared.listenOnDemand(maxSeconds: 8)
+                GlassesMock.log("voice: 聽到「\(heard)」")
                 guard !heard.isEmpty else {
                     return CommandResult(id: cmd.id, ok: false, result: "", log: "沒收到聲音，再捏兩下重講")
                 }
                 let vr = RelayClient(authKey: AppConfig.authKey)
                 let vqid = try await vr.askText("[語音] " + heard)
+                GlassesMock.log("voice: 已問 COO qid=\(vqid)")
                 if let ans = await vr.pollAnswer(id: vqid, timeout: 90) {
+                    GlassesMock.log("DONE voice ok 答=「\(ans)」")
                     return CommandResult(id: cmd.id, ok: true, result: "🗣 \(heard)\n— \(ans)", log: "qid:\(vqid)")
                 }
+                GlassesMock.log("DONE voice 等不到答案")
                 return CommandResult(id: cmd.id, ok: false, result: "", log: "克拉扣還在想，再捏兩下重問")
             case "watch_start":
                 let secs = Double(cmd.args?["seconds"] ?? "") ?? 600

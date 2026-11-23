@@ -309,6 +309,7 @@ workflows:
             -sdk iphonesimulator \
             -configuration Debug \
             -derivedDataPath build \
+            RELAY_AUTH_KEY="${RELAY_AUTH_KEY:-}" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build 2>&1 | tee "$OUT/xcodebuild.log" | grep -E "error:|warning: .*MockGlasses|\*\* BUILD" ; RC=${PIPESTATUS[0]}
           echo "xcodebuild exit=$RC"; exit $RC
@@ -364,6 +365,47 @@ workflows:
           run_mock glasses 240 "DONE glasses" -startTab glasses -mockGlasses -glassesAutoTest
           run_mock look 180 "SHOT look_lens" -startTab travel -travelFeature look -mockGlasses -autoTap
           run_mock menu 180 "SHOT menu_lens" -startTab travel -travelFeature menu -mockGlasses -autoTap
+
+          echo "===== C 段：眼鏡網頁按「講話」→ 克拉扣收中文 → 問 COO → 答案回眼鏡網頁（2026-11-23）====="
+          # 金鑰只在觸發 build 時帶入（不進 repo）；沒帶就跳過 C 段
+          if [ -n "${RELAY_AUTH_KEY:-}" ] && [ -n "${HUD_TOKEN:-}" ]; then
+            UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
+            RELAY="https://rayban-relay.goingtosheon.workers.dev"; HUD="https://claco-hud.goingtosheon.workers.dev"
+            xcrun simctl privacy "$DEVICE" grant microphone "$BUNDLE_ID" || true
+            xcrun simctl privacy "$DEVICE" grant speech-recognition "$BUNDLE_ID" || echo "（simctl 不支援 speech-recognition 授權）"
+            xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true
+            DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data 2>/dev/null)
+            LOG="$DATA/Documents/mocktest.log"; rm -f "$LOG"
+            xcrun simctl launch "$DEVICE" "$BUNDLE_ID" -startTab glasses -mockGlasses
+            for i in $(seq 1 30); do sleep 1; grep -q "bridge: 指令橋啟動" "$LOG" 2>/dev/null && break; done
+            grep "bridge:" "$LOG" || echo "[voice] 指令橋沒啟動"
+            # ① 跟眼鏡網頁按講話一模一樣：POST claco-hud /api/relaycmd {action:voiceask}
+            CID=$(curl -s -A "$UA" -H 'content-type: application/json' -d '{"action":"voiceask"}' "$HUD/api/relaycmd?k=$HUD_TOKEN" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("id",""))')
+            echo "[voice] 眼鏡網頁送出 voiceask 指令 id=$CID"
+            snap "C_voice_sent"
+            ANSWERED=""; RES=""
+            for T in $(seq 1 120); do
+              sleep 1
+              # ② 扮 COO：看到「[語音] …」題就回答
+              if [ -z "$ANSWERED" ]; then
+                Q=$(curl -s -A "$UA" "$RELAY/pending?k=$RELAY_AUTH_KEY" | python3 -c 'import sys,json; [print(q["id"]+"\t"+q["text"]) for q in json.load(sys.stdin) if q.get("text","").startswith("[語音]")]' | tail -1)
+                if [ -n "$Q" ]; then
+                  QID=$(echo "$Q" | cut -f1); echo "[voice +${T}s] COO 收到題目：$(echo "$Q" | cut -f2)"
+                  python3 -c 'import json,sys;print(json.dumps({"qid":sys.argv[1],"text":"CWO模擬測試回答：台北今天晴，25度"},ensure_ascii=False))' "$QID" \
+                    | curl -s -A "$UA" -H 'content-type: application/json; charset=utf-8' --data-binary @- "$RELAY/push?k=$RELAY_AUTH_KEY" >/dev/null
+                  ANSWERED=1; echo "[voice +${T}s] COO 已回答"
+                fi
+              fi
+              # ③ 跟眼鏡網頁一樣輪詢結果
+              RES=$(curl -s -A "$UA" "$HUD/api/relayresult?k=$HUD_TOKEN&id=$CID")
+              case "$RES" in *'"pending"'*|""|null) ;; *) echo "[voice +${T}s] 眼鏡網頁收到結果：$RES"; break;; esac
+            done
+            sleep 2; snap "C_voice_end"
+            [ -f "$LOG" ] && { cp "$LOG" "$OUT/C_voice_mocktest.log"; cat "$LOG"; }
+            echo "$RES" > "$OUT/C_voice_result.txt"
+          else
+            echo "（沒帶 RELAY_AUTH_KEY／HUD_TOKEN，跳過 C 段）"
+          fi
           xcrun simctl spawn "$DEVICE" log show --last 20m --style compact \
             --predicate 'eventMessage CONTAINS "MOCKTEST" OR eventMessage CONTAINS "RLOG"' > "$OUT/syslog_mock.txt" 2>&1 || true
           echo "syslog 行數：$(wc -l < "$OUT/syslog_mock.txt")"
