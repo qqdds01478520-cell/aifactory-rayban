@@ -22,13 +22,22 @@ function systemPrompt(goal) {
 只輸出一行 JSON：{"read":"…","say":"…"}`;
 }
 
+// 眼鏡螢幕小：太長就在 limit 內最後一個標點切，沒標點才硬切
+function clip(t, limit) {
+  t = t.trim();
+  if (t.length <= limit) return t;
+  const head = t.slice(0, limit);
+  const i = Math.max(...["，", "。", "？", "！", ",", "?", "!"].map(p => head.lastIndexOf(p)));
+  return i >= limit / 2 ? head.slice(0, i + 1) : head;
+}
+
 function parse(text) {
   if (!text) return null;
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) return null;
   try {
     const j = JSON.parse(m[0]);
-    return { read: String(j.read || "").slice(0, 30), say: String(j.say || "").slice(0, 40) };
+    return { read: clip(String(j.read || ""), 18), say: clip(String(j.say || ""), 28) };
   } catch { return null; }
 }
 

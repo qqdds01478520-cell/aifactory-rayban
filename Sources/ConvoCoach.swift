@@ -46,7 +46,11 @@ final class ConvoCoachBrain {
 
     func ask(goal: CoachGoal) async -> CoachTip? {
         guard AppConfig.hasRelayKey,
-              let url = URL(string: "\(AppConfig.coachBase)/coach?k=\(AppConfig.authKey)") else { return nil }
+              let url = URL(string: "\(AppConfig.coachBase)/coach?k=\(AppConfig.authKey)") else {
+            RemoteLog.send("coach: 沒有 RelayAuthKey，軍師連不到雲端 AI")
+            GlassesMock.log("COACH FAIL 沒有金鑰")
+            return nil
+        }
         var req = URLRequest(url: url, timeoutInterval: 8)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
