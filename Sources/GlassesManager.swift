@@ -427,6 +427,8 @@ final class GlassesManager: ObservableObject, CommandExecutor {
         }
         guard thenSpeech else { return }
         #if canImport(MWDATSpeech)
+        // 讓「按鈕已按」在鏡片上停 2 秒（人看得到、CI 也讀得到），再換語音畫面
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
         let r = await speechProbe(seconds: 60)
         RemoteLog.send("speechProbe: \(r)")
         #endif

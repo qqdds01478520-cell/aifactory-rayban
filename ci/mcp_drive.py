@@ -86,7 +86,7 @@ def wait_lens(pred, timeout=25):
         flat = walk(last.get("tree"), {"strings": [], "ids": []})
         if pred(" ".join(flat["strings"])):
             return last, flat
-        time.sleep(1)
+        time.sleep(0.3)
     return last, walk((last or {}).get("tree"), {"strings": [], "ids": []})
 
 
@@ -125,7 +125,7 @@ if not click_id and flat["ids"]:
     click_id = flat["ids"][-1][1]
 rev0 = (snap or {}).get("revision")
 clk = tool("mock_display_click", identifier=click_id or "")
-_, flat2 = wait_lens(lambda s: "按鈕已按" in s, 15)
+_, flat2 = wait_lens(lambda s: "按鈕已按" in s, 15)  # app 停 2 秒；輪詢改 0.3 秒
 check("點鏡片按鈕 → 鏡片變「按鈕已按」", "按鈕已按" in " ".join(flat2["strings"]),
       {"click_id": click_id, "click": clk, "rev_before": rev0, "strings": flat2["strings"][:10]})
 
@@ -154,7 +154,10 @@ alive = tool("mock_status")
 check("注入後 app 測試伺服器仍活著", alive.get("connected"), alive)
 
 proc.stdin.close()
-proc.terminate()
+try:
+    proc.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    proc.terminate()
 ok = all(r["ok"] for r in results)
 with open(f"{OUT}/E_mcp_result.json", "w", encoding="utf-8") as f:
     json.dump({"ok": ok, "results": results}, f, ensure_ascii=False, indent=1)
