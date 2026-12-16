@@ -8,6 +8,9 @@ import Network
 import MWDATCore
 import MWDATCamera
 import MWDATDisplay
+#if canImport(MWDATSpeech)
+import MWDATSpeech
+#endif
 
 /// 封裝 Meta Wearables DAT SDK：連眼鏡、顯示文字、拍照。
 /// 並實作 CommandExecutor，讓遠端除錯橋能把 COO 的指令落到眼鏡硬體上。
@@ -359,6 +362,165 @@ final class GlassesManager: ObservableObject, CommandExecutor {
 
     private var displayGen = 0   // 自動釋放用世代碼：新內容進來就取消舊的還原排程
 
+    // MARK: - 鏡片按鈕＋官方 Speech 探測（2026-12-16 CWO，董事長令「都做完」）
+
+    /// 掛好 Display 並等到 .started（showText 同一套官方順序），回傳可 send 的 display
+    private func readyDisplay() async throws -> Display {
+        guard let s = session, s.state == .started else { throw GlassesError.notConnected }
+        if display == nil {
+            let d = try s.addDisplay()
+            displayState = nil
+            displayToken = d.statePublisher.listen { [weak self] st in
+                Task { @MainActor in
+                    self?.displayState = st
+                    RemoteLog.send("displayState → \(st)")
+                }
+            }
+            d.start()
+            display = d
+        }
+        guard let display else { throw GlassesError.notConnected }
+        var dw = 0
+        while displayState != .started && dw < 32 {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            dw += 1
+        }
+        guard displayState == .started else {
+            throw GlassesError.streamNotReady("display \(String(describing: displayState))")
+        }
+        return display
+    }
+
+    /// 鏡片放一顆「確認」鈕：點下去鏡片改成「按鈕已按 ✅」，接著自動開官方 Speech 探測。
+    /// CI 用官方 MockDevice MCP 讀鏡片內容＋點按鈕驗證；真眼鏡上董用神經手環點也是同一條路。
+    func buttonDemo(thenSpeech: Bool = true) async throws {
+        try await ensureConnected()
+        scheduleAutoDisconnect(after: 120)
+        let d = try await readyDisplay()
+        displayGen += 1
+        try await d.send(
+            FlexBox(direction: .column, spacing: 12) {
+                Text("CWO 眼鏡測試", style: .heading)
+                Text("點下面的按鈕", style: .body, color: .secondary)
+                Button(label: "確認", style: .primary, iconName: .checkmark, onClick: { [weak self] in
+                    Task { @MainActor in await self?.demoClicked(thenSpeech: thenSpeech) }
+                })
+            }
+            .padding(24)
+            .background(.card)
+        )
+        GlassesMock.log("BUTTON shown")
+        RemoteLog.send("buttonDemo: 鏡片按鈕已顯示")
+    }
+
+    private func demoClicked(thenSpeech: Bool) async {
+        GlassesMock.log("DONE button clicked")
+        RemoteLog.send("buttonDemo: ✅ 鏡片按鈕被點")
+        if let d = display {
+            try? await d.send(
+                FlexBox(direction: .column, spacing: 12) {
+                    Text("按鈕已按 ✅", style: .heading)
+                }
+                .padding(24)
+                .background(.card)
+            )
+        }
+        guard thenSpeech else { return }
+        #if canImport(MWDATSpeech)
+        let r = await speechProbe(seconds: 60)
+        RemoteLog.send("speechProbe: \(r)")
+        #endif
+    }
+
+    #if canImport(MWDATSpeech)
+    private var speech: Speech?
+
+    /// 官方眼鏡端語音辨識（實驗功能）探測：開 Speech → 鏡片顯示聽到的字 → 回報語言(locale)與結果。
+    /// 目的＝驗中文能不能直接走眼鏡麥克風，取代現在「HFP→手機 iOS 辨識」繞路。
+    func speechProbe(seconds: Double = 15) async -> String {
+        var localeSeen = "?"
+        var finalText = ""
+        var partials = 0
+        var errs: [String] = []
+        do {
+            // 權限要在開 session 前拿（跟相機同一條鐵則：request 會跳去 Meta AI，session 中途跳走會被踢）
+            let perm = try await Wearables.shared.checkPermissionStatus(.microphone)
+            RemoteLog.send("speechProbe: 眼鏡麥克風權限=\(perm)")
+            if perm != .granted {
+                let res = try await Wearables.shared.requestPermission(.microphone)
+                RemoteLog.send("speechProbe: requestPermission(.microphone) → \(res)")
+                guard res == .granted else {
+                    GlassesMock.log("DONE speech 麥克風權限沒給")
+                    return "mic permission \(res)"
+                }
+            }
+            try await ensureConnected()
+            scheduleAutoDisconnect(after: UInt64(seconds) + 20)
+            guard let s = session, s.state == .started else { throw GlassesError.notConnected }
+            guard let sp = try s.addSpeech() else {
+                GlassesMock.log("DONE speech addSpeech=nil")
+                return "addSpeech nil（這副眼鏡/韌體不支援）"
+            }
+            speech = sp
+            let box = SpeechBox()
+            tokens.append(sp.localePublisher.listen { loc in
+                box.set(locale: "\(loc)")
+                RemoteLog.send("speechProbe: locale=\(loc)")
+                GlassesMock.log("SPEECH locale \(loc)")
+            })
+            tokens.append(sp.statePublisher.listen { st in
+                RemoteLog.send("speechProbe: state → \(st)")
+                GlassesMock.log("SPEECH state \(st)")
+            })
+            tokens.append(sp.errorPublisher.listen { err in
+                box.add(error: "\(err)")
+                RemoteLog.send("speechProbe: error \(err)")
+                GlassesMock.log("SPEECH error \(err)")
+            })
+            tokens.append(sp.transcriptionPublisher.listen { [weak self] r in
+                box.add(text: r.text, final: r.isFinal)
+                GlassesMock.log("SPEECH \(r.isFinal ? "final" : "partial") 「\(r.text)」 conf=\(r.confidence)")
+                if r.isFinal { RemoteLog.send("speechProbe: final「\(r.text)」conf=\(r.confidence)") }
+                Task { @MainActor in
+                    guard let d = self?.display else { return }
+                    try? await d.send(
+                        FlexBox(direction: .column, spacing: 10) {
+                            Text(r.isFinal ? "你說（官方語音）" : "聽到…", style: .heading)
+                            Text(r.text, style: .body, color: .secondary)
+                        }
+                        .padding(24)
+                        .background(.card)
+                    )
+                }
+            })
+            let d = try await readyDisplay()
+            try? await d.send(
+                FlexBox(direction: .column, spacing: 10) {
+                    Text("🎤 請說中文", style: .heading)
+                    Text("官方眼鏡語音測試", style: .body, color: .secondary)
+                }
+                .padding(24)
+                .background(.card)
+            )
+            sp.start()
+            GlassesMock.log("SPEECH started")
+            var waited = 0.0
+            while waited < seconds && !box.hasFinal {
+                try await Task.sleep(nanoseconds: 250_000_000)
+                waited += 0.25
+            }
+            sp.stop()
+            localeSeen = box.locale; finalText = box.finalText; partials = box.partials; errs = box.errors
+        } catch {
+            errs.append("\(error)")
+        }
+        speech = nil
+        let summary = "locale=\(localeSeen) final=「\(finalText)」 partials=\(partials) errors=\(errs)"
+        GlassesMock.log("DONE speech \(summary)")
+        return summary
+    }
+    #endif
+
     func showText(title: String, body: String) async throws {
         try await ensureConnected()
         defer { scheduleAutoDisconnect(after: 13) }   // 比顯示釋放（10秒）晚一點再斷線
@@ -634,6 +796,18 @@ final class GlassesManager: ObservableObject, CommandExecutor {
                 JarvisVoice.shared.speak(text)
                 GlassesMock.log("DONE speak 「\(text)」")
                 return CommandResult(id: cmd.id, ok: true, result: "spoken", log: "")
+            case "buttondemo":
+                // 2026-12-16：鏡片放「確認」鈕（點了會接著開官方 Speech 探測）
+                try await buttonDemo(thenSpeech: cmd.args?["speech"] != "0")
+                return CommandResult(id: cmd.id, ok: true, result: "button shown", log: "")
+            case "speechprobe":
+                // 2026-12-16：官方眼鏡端語音辨識探測——回報 locale＋聽到的字（驗中文能不能直接用）
+                #if canImport(MWDATSpeech)
+                let r = await speechProbe(seconds: Double(cmd.args?["seconds"] ?? "") ?? 15)
+                return CommandResult(id: cmd.id, ok: true, result: r, log: "")
+                #else
+                return CommandResult(id: cmd.id, ok: false, result: "", log: "MWDATSpeech 沒編進來")
+                #endif
             case "status":
                 return CommandResult(id: cmd.id, ok: true, result: statusText(), log: "")
             default:
@@ -642,6 +816,22 @@ final class GlassesManager: ObservableObject, CommandExecutor {
         } catch {
             return CommandResult(id: cmd.id, ok: false, result: "", log: "\(error)")
         }
+    }
+}
+
+/// Speech 回調（SDK 執行緒）跟探測迴圈（MainActor）之間共用的結果，上鎖
+final class SpeechBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var locale = "?"
+    private(set) var finalText = ""
+    private(set) var partials = 0
+    private(set) var errors: [String] = []
+    private(set) var hasFinal = false
+    func set(locale l: String) { lock.lock(); locale = l; lock.unlock() }
+    func add(error e: String) { lock.lock(); errors.append(e); lock.unlock() }
+    func add(text: String, final: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if final { finalText = text; hasFinal = true } else { partials += 1 }
     }
 }
 

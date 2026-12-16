@@ -8,7 +8,7 @@ options:
 packages:
   MWDAT:
     url: https://github.com/meta/meta-wearables-dat-ios   # 2026-11-23 CWO：升 1.1.0（含模擬眼鏡 MockDeviceKit＋鏡片預覽）
-    exactVersion: 1.1.0
+    exactVersion: 1.1.1   # 2026-12-16 CWO：1.1.1 修相機串流卡 500kbps
 targets:
   RaybanCOO:
     type: application
@@ -51,6 +51,8 @@ targets:
         product: MWDATCamera
       - package: MWDAT
         product: MWDATDisplay
+      - package: MWDAT
+        product: MWDATSpeech      # 2026-12-16：官方眼鏡端語音辨識（實驗）探測中文
       - package: MWDAT
         product: MWDATMockDevice   # 模擬眼鏡：只在 -mockGlasses 啟動參數下啟用（DEBUG），雲端模擬器測全功能用
     settings:

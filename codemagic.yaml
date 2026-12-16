@@ -440,6 +440,25 @@ workflows:
           else
             echo "（沒帶 RELAY_AUTH_KEY／HUD_TOKEN，跳過 C 段）"
           fi
+
+          echo "===== E 段：官方 MockDevice MCP 自動驗（2026-12-16）：讀鏡片→點按鈕→中文語音上鏡→硬體注入 ====="
+          MCPDIR="$PWD/ci/mockdevice_mcp"; mkdir -p "$MCPDIR"
+          for f in mockdevice_mcp_server.py mockdevice_client.py target_resolver.py mockdevice_routes.json; do
+            curl -sfL -o "$MCPDIR/$f" "https://raw.githubusercontent.com/facebook/meta-wearables-dat-ios/main/plugins/mwdat-ios/mcp/mockdevice/$f" || echo "下載 $f 失敗"
+          done
+          xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true
+          DATA=$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data 2>/dev/null)
+          LOG="$DATA/Documents/mocktest.log"; rm -f "$LOG"
+          xcrun simctl launch "$DEVICE" "$BUNDLE_ID" -startTab glasses -mockGlasses -mcpDemo
+          for i in $(seq 1 30); do sleep 1; grep -q "官方測試伺服器" "$LOG" 2>/dev/null && break; done
+          grep "harness:" "$LOG" || echo "[E] harness 沒寫 log"
+          snap "E_start"
+          python3 ci/mcp_drive.py "$MCPDIR/mockdevice_mcp_server.py" "$BUNDLE_ID" "$DEVICE" "$OUT" 2>&1 | tee "$OUT/E_mcp_drive.log"
+          E_RC=${PIPESTATUS[0]}
+          sleep 2; snap "E_end"
+          [ -f "$LOG" ] && cp "$LOG" "$OUT/E_mocktest.log"
+          echo "[E] mcp_drive exit=$E_RC"
+
           xcrun simctl spawn "$DEVICE" log show --last 20m --style compact \
             --predicate 'eventMessage CONTAINS "MOCKTEST" OR eventMessage CONTAINS "RLOG"' > "$OUT/syslog_mock.txt" 2>&1 || true
           echo "syslog 行數：$(wc -l < "$OUT/syslog_mock.txt")"
@@ -453,3 +472,4 @@ workflows:
       - $CM_EXPORT_DIR/*.png
       - $CM_EXPORT_DIR/*.log
       - $CM_EXPORT_DIR/*.txt
+      - $CM_EXPORT_DIR/*.json

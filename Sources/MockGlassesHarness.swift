@@ -79,6 +79,25 @@ final class MockGlassesHarness {
         } catch {
             GlassesMock.log("harness: pair FAIL \(error)")
         }
+        // 2026-12-16：開官方 MockDevice 測試伺服器（SDK 1.1.0+），CI 用官方 MockDevice MCP 從外面
+        // 讀鏡片內容、點按鈕、塞語音辨識結果。埠號寫進 app 資料夾，MCP 自己找（官方 CameraAccess 寫法）。
+        let portFile = ProcessInfo.processInfo.environment["MWDAT_TEST_SERVER_PORT_FILE"]
+        Task {
+            do {
+                let r = try await MockDeviceKit.shared.startTestServer(portFilePath: portFile)
+                GlassesMock.log("harness: 官方測試伺服器啟動 \(r)")
+            } catch {
+                GlassesMock.log("harness: 官方測試伺服器 FAIL \(error)")
+            }
+        }
+        // -mcpDemo：連上就在鏡片放「確認」鈕（點了接官方 Speech 探測），給 CI 的 MCP 驅動測
+        if ProcessInfo.processInfo.arguments.contains("-mcpDemo") {
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                do { try await GlassesManager.shared.buttonDemo() }
+                catch { GlassesMock.log("DONE button FAIL \(error)") }
+            }
+        }
     }
 
     /// 鏡片畫面（MockDisplayKit 把 Display session 的內容畫在手機上）
