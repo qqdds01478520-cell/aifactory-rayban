@@ -91,6 +91,13 @@ final class MockGlassesHarness {
             }
         }
         // -mcpDemo：連上就在鏡片放「確認」鈕（點了接官方 Speech 探測），給 CI 的 MCP 驅動測
+        // -coachDemo：連上就開對話軍師（模擬眼鏡餵固定台詞），CI 用 MCP 讀鏡片驗提示有出來
+        if ProcessInfo.processInfo.arguments.contains("-coachDemo") {
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                GlassesManager.shared.startCoach(goal: .negotiate)
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("-mcpDemo") {
             Task {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)

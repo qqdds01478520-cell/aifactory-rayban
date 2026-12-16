@@ -16,6 +16,8 @@ enum AppConfig {
 
     /// claco-hud（眼鏡網頁後端）：手機心跳讓鏡片顯示「手機✓」。token 同樣由 CI 注入 HudToken
     static let hudBase = "https://claco-hud.goingtosheon.workers.dev"
+    /// 對話軍師後端（worker_coach/）：逐字稿 → 一句「對方在幹嘛」＋一句「你可以回」。金鑰同 RelayAuthKey
+    static let coachBase = "https://convo-coach.goingtosheon.workers.dev"
     static let hudToken: String = {
         if let k = Bundle.main.object(forInfoDictionaryKey: "HudToken") as? String,
            !k.isEmpty, k != "$(HUD_TOKEN)" { return k }

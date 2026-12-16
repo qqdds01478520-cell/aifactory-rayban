@@ -459,6 +459,16 @@ workflows:
           [ -f "$LOG" ] && cp "$LOG" "$OUT/E_mocktest.log"
           echo "[E] mcp_drive exit=$E_RC"
 
+          echo "===== F 段：對話軍師端到端（2026-12-16）：模擬台詞→convo-coach 雲端 AI→鏡片 💡 ====="
+          xcrun simctl terminate "$DEVICE" "$BUNDLE_ID" 2>/dev/null || true
+          rm -f "$LOG"
+          xcrun simctl launch "$DEVICE" "$BUNDLE_ID" -startTab glasses -mockGlasses -coachDemo
+          for i in $(seq 1 30); do sleep 1; grep -q "官方測試伺服器" "$LOG" 2>/dev/null && break; done
+          python3 ci/mcp_coach.py "$MCPDIR/mockdevice_mcp_server.py" "$BUNDLE_ID" "$DEVICE" "$OUT" 2>&1 | tee "$OUT/F_coach.log"
+          echo "[F] mcp_coach exit=${PIPESTATUS[0]}"
+          sleep 1; snap "F_coach"
+          [ -f "$LOG" ] && cp "$LOG" "$OUT/F_mocktest.log"
+
           xcrun simctl spawn "$DEVICE" log show --last 20m --style compact \
             --predicate 'eventMessage CONTAINS "MOCKTEST" OR eventMessage CONTAINS "RLOG"' > "$OUT/syslog_mock.txt" 2>&1 || true
           echo "syslog 行數：$(wc -l < "$OUT/syslog_mock.txt")"

@@ -300,7 +300,9 @@ final class DATLab: ObservableObject {
 struct DATLabView: View {
     @Environment(\.colorScheme) private var scheme
     @StateObject private var lab = DATLab()
+    @ObservedObject private var gm = GlassesManager.shared
     @State private var busy = false
+    @State private var coachGoal: CoachGoal = .negotiate
 
     var body: some View {
         ScrollView {
@@ -318,6 +320,8 @@ struct DATLabView: View {
                 btn("停止 Session", "stop.circle") { lab.endSession() }
                 btn("④ 鏡片顯示測試", "eyeglasses") { await lab.testDisplay() }
                 btn("⑤ 眼鏡拍照測試", "camera.shutter.button") { await lab.testPhoto() }
+
+                coachCard
 
                 if let img = lab.frameImage {
                     shotCard("眼鏡即時畫面（已收 \(lab.frameCount) 幀）", img)
@@ -342,6 +346,32 @@ struct DATLabView: View {
             await lab.autoTest()
             busy = false
         }
+    }
+
+    /// 對話軍師（2026-12-16）：選情境 → 開始；之後手機放口袋，提示全在眼鏡螢幕
+    private var coachCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("🧠 對話軍師").font(Theme.title(16)).foregroundStyle(Theme.ink(scheme))
+            Text("眼鏡聽對話，下一句該講什麼直接浮在眼鏡上").font(Theme.body(12)).foregroundStyle(Theme.inkDim(scheme))
+            Picker("情境", selection: $coachGoal) {
+                ForEach(CoachGoal.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Button {
+                if gm.isCoaching { gm.stopCoach() } else { gm.startCoach(goal: coachGoal) }
+            } label: {
+                Text(gm.isCoaching ? "結束軍師" : "開始軍師")
+                    .font(Theme.title(15)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(gm.isCoaching ? Color.red : Color(hex: 0x6366F1)))
+            }
+            .buttonStyle(.plain)
+            if !gm.coachStatus.isEmpty {
+                Text(gm.coachStatus).font(Theme.body(12)).foregroundStyle(Theme.inkDim(scheme))
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface(scheme)))
     }
 
     private func shotCard(_ title: String, _ img: UIImage) -> some View {

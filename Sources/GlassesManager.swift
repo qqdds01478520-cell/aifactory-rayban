@@ -38,6 +38,8 @@ final class GlassesManager: ObservableObject, CommandExecutor {
     private var streamState: StreamState = .stopped   // 拍照前置條件：必須 .streaming（官方 sample 鐵則）
     private var watching = false
     private var jarvisRunning = false
+    private var coachRunning = false
+    @Published var coachStatus = ""   // 手機畫面顯示軍師狀態
 
     // 即時觀看（董事長 2026-09-21 圈選②）：眼鏡直播幀 → FrameStreamer → claco-hud /api/frame
     private var watchStreamer: FrameStreamer?
@@ -153,7 +155,7 @@ final class GlassesManager: ObservableObject, CommandExecutor {
         let gen = releaseGen
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
-            guard let self, self.releaseGen == gen, !self.jarvisRunning, !self.watchRunning else { return }
+            guard let self, self.releaseGen == gen, !self.jarvisRunning, !self.watchRunning, !self.coachRunning else { return }
             self.disconnect()
             RemoteLog.send("session released (auto) — 眼鏡畫面已還原")
         }
@@ -712,6 +714,132 @@ final class GlassesManager: ObservableObject, CommandExecutor {
         RemoteLog.send("jarvis v2 stopped，畫面已還原（背景保活關）")
     }
 
+    // MARK: 對話軍師（2026-12-16 CWO）
+    // 眼鏡麥一路聽 → 以「停頓」切段 → 猜誰在講 → 每段送 convo-coach → 鏡片：💡 下一句＋👀 對方在幹嘛。
+    // 跟賈維斯同一套「持續連線＋結束鈕」，安全上限 30 分鐘。模擬眼鏡（CI）不收音，改餵固定台詞走同一條腦＋鏡片。
+
+    var isCoaching: Bool { coachRunning }
+
+    func startCoach(goal: CoachGoal) {
+        guard !coachRunning else { return }
+        coachRunning = true
+        coachStatus = "啟動中…"
+        let brain = ConvoCoachBrain()
+        let started = Date()
+        RemoteLog.send("coach start goal=\(goal.rawValue)")
+        GlassesMock.log("COACH start \(goal.rawValue)")
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.ensureConnected()
+                await self.coachShow(say: "", read: "軍師在聽（\(goal.label)）", heard: "")
+            } catch {
+                RemoteLog.send("coach connect fail: \(error)")
+                GlassesMock.log("COACH FAIL connect \(error)")
+                self.coachStatus = "眼鏡連不上：\(error)"
+                self.coachRunning = false
+                return
+            }
+            var script: [(String, String)]? = nil
+            #if DEBUG
+            if GlassesMock.requested {
+                script = [("them", "這台車最低四十二萬，真的不能再少了"), ("them", "而且月底就有別人要來看")]
+            }
+            #endif
+            if script == nil {
+                guard await AudioHub.shared.openGlassesMic() else {
+                    RemoteLog.send("coach: 眼鏡麥開不起來")
+                    await self.coachShow(say: "", read: "眼鏡麥克風沒連上", heard: "")
+                    self.coachStatus = "眼鏡麥克風沒連上（藍牙音訊要連手機）"
+                    self.coachRunning = false
+                    await self.coachCleanup()
+                    return
+                }
+            }
+            self.coachStatus = "在聽（\(goal.label)）"
+            while self.coachRunning, Date().timeIntervalSince(started) < 1800 {
+                var text = "", who = "?"
+                if var lines = script {
+                    if lines.isEmpty { try? await Task.sleep(nanoseconds: 1_000_000_000); continue }
+                    let l = lines.removeFirst(); script = lines
+                    who = l.0; text = l.1
+                } else {
+                    let u = await AudioHub.shared.listenUtterance()
+                    text = u.text
+                    guard !text.isEmpty else { continue }
+                    who = brain.speaker(for: u.peak)
+                    RemoteLog.send("coach heard [\(who) peak=\(String(format: "%.3f", u.peak))] \(text)")
+                }
+                guard self.coachRunning else { break }
+                brain.add(who: who, text: text)
+                let t0 = Date()
+                guard let tip = await brain.ask(goal: goal), self.coachRunning else { continue }
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                RemoteLog.send("coach tip \(ms)ms read=\(tip.read) say=\(tip.say) \(tip.err ?? "")")
+                GlassesMock.log("COACH tip say=\(tip.say) read=\(tip.read)")
+                if !tip.say.isEmpty || !tip.read.isEmpty {
+                    await self.coachShow(say: tip.say, read: tip.read, heard: text)
+                    self.coachStatus = "💡 \(tip.say)"
+                }
+            }
+            if script == nil { AudioHub.shared.closeGlassesMic() }
+            self.coachRunning = false
+            self.coachStatus = "已結束"
+            await self.coachCleanup()
+        }
+    }
+
+    func stopCoach() { coachRunning = false }
+
+    /// 軍師鏡片畫面：最大字＝下一句（照著講），小字＝對方意圖、剛聽到的話；底下結束鈕
+    private func coachShow(say: String, read: String, heard: String) async {
+        do {
+            guard let s = session, s.state == .started else { return }
+            if display == nil {
+                let d = try s.addDisplay()
+                displayState = nil
+                displayToken = d.statePublisher.listen { [weak self] st in
+                    Task { @MainActor in self?.displayState = st }
+                }
+                d.start()
+                display = d
+            }
+            var w = 0
+            while displayState != .started && w < 32 {
+                try await Task.sleep(nanoseconds: 250_000_000)
+                w += 1
+            }
+            guard displayState == .started, let display else {
+                RemoteLog.send("coachShow: display not ready (\(String(describing: displayState)))")
+                return
+            }
+            try await display.send(
+                FlexBox(direction: .column, spacing: 8) {
+                    if !say.isEmpty { Text("💡 " + say, style: .heading) }
+                    if !read.isEmpty { Text("👀 " + read, style: .body, color: .secondary) }
+                    if !heard.isEmpty { Text("🗣 " + String(heard.suffix(30)), style: .body, color: .secondary) }
+                    ButtonGroup {
+                        Button(label: "結束軍師", onClick: { [weak self] in
+                            Task { @MainActor in self?.coachRunning = false }
+                        })
+                    }
+                }
+                .padding(20)
+                .background(.card)
+            )
+            GlassesMock.log("COACH lens say=\(say)")
+        } catch { RemoteLog.send("coachShow fail: \(error)") }
+    }
+
+    private func coachCleanup() async {
+        await coachShow(say: "", read: "軍師已結束", heard: "")
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        display?.stop()
+        display = nil; displayToken = nil; displayState = nil
+        disconnect()
+        RemoteLog.send("coach stopped，畫面已還原")
+    }
+
     /// 開機自動自測（董事長「你自己測」令）：綁定過就自動跑一次完整拍照鏈，
     /// 結果全走遙測回報 COO，不需要使用者按任何鍵。每次啟動只跑一次。
     private var selfTestDone = false
@@ -810,6 +938,13 @@ final class GlassesManager: ObservableObject, CommandExecutor {
                 #else
                 return CommandResult(id: cmd.id, ok: false, result: "", log: "MWDATSpeech 沒編進來")
                 #endif
+            case "coach_start":
+                let goal = CoachGoal(rawValue: cmd.args?["goal"] ?? "") ?? .general
+                startCoach(goal: goal)
+                return CommandResult(id: cmd.id, ok: true, result: "coach on \(goal.rawValue)", log: "")
+            case "coach_stop":
+                stopCoach()
+                return CommandResult(id: cmd.id, ok: true, result: "coach off", log: "")
             case "status":
                 return CommandResult(id: cmd.id, ok: true, result: statusText(), log: "")
             default:

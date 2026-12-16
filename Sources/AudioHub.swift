@@ -176,15 +176,25 @@ final class AudioHub {
         #if DEBUG
         if GlassesMock.requested { return await listenFromTestFile() }
         #endif
+        guard await openGlassesMic() else { return "" }
+        let out = await listenOnce(maxSeconds: maxSeconds)
+        stopEngine()   // 收完就放掉 HFP，眼鏡畫面／相機不被通話路由卡住
+        return out
+    }
+
+    /// 開眼鏡藍牙麥（HFP）並開始收音，照官方順序：設 HFP → 等路由穩（~2 秒）→ 確認是眼鏡麥。
+    /// listenOnDemand 收一句就關；對話軍師開著一路聽，結束時呼叫 closeGlassesMic。
+    func openGlassesMic() async -> Bool {
         if !authorized { await requestPermission() }
-        guard authorized else { RemoteLog.send("listenOnDemand: 沒有麥克風／語音辨識權限"); return "" }
+        guard authorized else { RemoteLog.send("openGlassesMic: 沒有麥克風／語音辨識權限"); return false }
+        if running { return true }
         let s = AVAudioSession.sharedInstance()
         do {
             try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
             try s.setActive(true, options: [])
         } catch {
-            RemoteLog.send("listenOnDemand 設 HFP session 失敗: \(error)")
-            return ""
+            RemoteLog.send("openGlassesMic 設 HFP session 失敗: \(error)")
+            return false
         }
         var hfp: AVAudioSessionPortDescription?
         for _ in 0..<12 {
@@ -193,19 +203,55 @@ final class AudioHub {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         guard let hfp else {
-            RemoteLog.send("listenOnDemand: 3 秒內沒看到眼鏡藍牙麥（HFP）——眼鏡藍牙音訊沒連手機")
+            RemoteLog.send("openGlassesMic: 3 秒內沒看到眼鏡藍牙麥（HFP）——眼鏡藍牙音訊沒連手機")
             try? s.setActive(false, options: .notifyOthersOnDeactivation)
-            return ""
+            return false
         }
         try? s.setPreferredInput(hfp)
         try? await Task.sleep(nanoseconds: 2_000_000_000)   // 官方：HFP 路由要先穩，約 2 秒
         let inNow = s.currentRoute.inputs.first
-        RemoteLog.send("listenOnDemand: 路由穩定後輸入=\(inNow?.portName ?? "無")(\(inNow?.portType.rawValue ?? "-"))")
+        RemoteLog.send("openGlassesMic: 路由穩定後輸入=\(inNow?.portName ?? "無")(\(inNow?.portType.rawValue ?? "-"))")
         beginCapture(preferred: hfp)
-        guard running else { return "" }
-        let out = await listenOnce(maxSeconds: maxSeconds)
-        stopEngine()   // 收完就放掉 HFP，眼鏡畫面／相機不被通話路由卡住
-        return out
+        return running
+    }
+
+    func closeGlassesMic() { stopEngine() }
+
+    /// 對話軍師用：聽「一段話」。跟 listenOnce 不同——不等辨識器的 isFinal（連續收音時常常要等很久），
+    /// 而是辨識文字停止變化 silence 秒就當這段講完，切下來回傳；另回這段的麥克風峰值音量，
+    /// 用來猜是誰在講（戴眼鏡的人離麥最近，音量明顯大）。
+    private var lastChange = Date()
+    func listenUtterance(maxSeconds: Double = 20, silence: Double = 1.2) async -> (text: String, peak: Float) {
+        guard running, let recognizer, recognizer.isAvailable else { return ("", 0) }
+        transcript = ""
+        finished = false
+        peakLevel = 0
+        metering = true
+        lastChange = Date()
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.addsPunctuation = true
+        request = req
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                let t = result.bestTranscription.formattedString
+                if t != self.transcript { self.transcript = t; self.lastChange = Date() }
+            }
+            if error != nil || (result?.isFinal ?? false) { self.finished = true }
+        }
+        let start = Date()
+        while Date().timeIntervalSince(start) < maxSeconds {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if finished { break }
+            if !transcript.isEmpty && Date().timeIntervalSince(lastChange) >= silence { break }
+        }
+        req.endAudio()
+        task?.cancel()
+        task = nil
+        request = nil
+        metering = false
+        return (transcript.trimmingCharacters(in: .whitespacesAndNewlines), peakLevel)
     }
 
     #if DEBUG
